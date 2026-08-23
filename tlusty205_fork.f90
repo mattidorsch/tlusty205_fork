@@ -43112,6 +43112,8 @@ C
       COMMON/OPSPLT/OPXBF(MDEPTH),OPXFF(MDEPTH),OPXADD(MDEPTH),
      *              OPXBB(MDEPTH),EMXBF(MDEPTH),EMXFF(MDEPTH),
      *              EMXADD(MDEPTH),EMXBB(MDEPTH)
+      COMMON/OPION/AIONBF(MION,MDEPTH),AIONBB(MION,MDEPTH),
+     *             EIONBF(MION,MDEPTH),EIONBB(MION,MDEPTH)
 C
 C     Continuum frequencies are a SUBSET of the full grid, addressed as
 C     FREQ(IFREQB(IC)) for IC=1,NFREQC - the same idiom used everywhere
@@ -43165,7 +43167,23 @@ C
 C     Unit 89, not 87: ICOOLP>=2 writes the per ion cooling table to 87, so
 C     sharing it meant IPOPAC=2 and ICOOLP>=2 could not be asked for together
 C     and one run could not produce the whole diagnostic set.
-      if(ipopac.eq.2) then
+C     IPOPAC=3 adds the per ion split on unit 103, at every IDSTEP-th depth.
+C     Every depth would run to hundreds of megabytes; a stride keeps it to a
+C     few tens while still showing how the ions trade places with depth.
+C     Like the bound-bound column it needs ICOOLP non-zero, since the line
+C     section that fills AIONBB is skipped otherwise.
+      if(ipopac.eq.3) then
+         if(icfrq(ij).gt.0) then
+            idstep=10
+            write(103,688) icfrq(ij),freq(ij),nion,(nd+idstep-1)/idstep
+            do id=1,nd,idstep
+               write(103,689) id
+               write(103,687) (aionbf(ion,id),ion=1,nion)
+               write(103,687) (aionbb(ion,id),ion=1,nion)
+            end do
+         end if
+      end if
+      if(ipopac.ge.2) then
          if(icfrq(ij).gt.0) then
             write(89,686) icfrq(ij),freq(ij)
             taud=abso1(1)*dedm1
@@ -43181,6 +43199,8 @@ C     and one run could not produce the whole diagnostic set.
   685 format(i5,1pe15.7/(1p8e10.3))
   686 format(i5,1pe15.7)
   687 format(1p9e10.3)
+  688 format(i5,1pe15.7,2i6)
+  689 format(i5)
 C
   500 CONTINUE
 C
@@ -43264,6 +43284,12 @@ C     ABSFF, which MODELQ.FOR already defines for something else.
       COMMON/OPSPLT/OPXBF(MDEPTH),OPXFF(MDEPTH),OPXADD(MDEPTH),
      *              OPXBB(MDEPTH),EMXBF(MDEPTH),EMXFF(MDEPTH),
      *              EMXADD(MDEPTH),EMXBB(MDEPTH)
+C
+C     The same split again, but kept per ion, so IPOPAC=3 can say which ion
+C     carries the bound-free and which the bound-bound at a given wavelength.
+C     ABSOTI already holds the per ion total; these are its two halves.
+      COMMON/OPION/AIONBF(MION,MDEPTH),AIONBB(MION,MDEPTH),
+     *             EIONBF(MION,MDEPTH),EIONBB(MION,MDEPTH)
       PARAMETER (C14=2.99793D14, CFF1=1.3727D-25)
 C
 C     initialize
@@ -43290,6 +43316,10 @@ C
          EMXBB(ID)=0.
        DO ION=1,NION
           ABSOTI(ION,ID)=0.
+          AIONBF(ION,ID)=0.
+          AIONBB(ION,ID)=0.
+          EIONBF(ION,ID)=0.
+          EIONBB(ION,ID)=0.
           EMISTI(ION,ID)=0.
        END DO
       END DO
@@ -43334,7 +43364,9 @@ C
             EMIS1(ID)=EMIS1(ID)+EMISBF
             EMXBF(ID)=EMXBF(ID)+EMISBF
           ABSOTI(IEL(II),ID)=ABSOTI(IEL(II),ID)+SGD*ABTRA(ITR,ID)
+          AIONBF(IEL(II),ID)=AIONBF(IEL(II),ID)+SGD*ABTRA(ITR,ID)
           EMISTI(IEL(II),ID)=EMISTI(IEL(II),ID)+EMISBF
+          EIONBF(IEL(II),ID)=EIONBF(IEL(II),ID)+EMISBF
        END DO
        END IF
       END DO
@@ -43370,7 +43402,9 @@ C
             EMIS1(ID)=EMIS1(ID)+EMISBF
             EMXBF(ID)=EMXBF(ID)+EMISBF
           ABSOTI(IEL(II),ID)=ABSOTI(IEL(II),ID)+SGD*ABTRA(ITR,ID)
+          AIONBF(IEL(II),ID)=AIONBF(IEL(II),ID)+SGD*ABTRA(ITR,ID)
           EMISTI(IEL(II),ID)=EMISTI(IEL(II),ID)+EMISBF
+          EIONBF(IEL(II),ID)=EIONBF(IEL(II),ID)+EMISBF
           END IF
        END DO
        END IF
@@ -43483,7 +43517,9 @@ C
             EMIS1(ID)=EMIS1(ID)+SG*EMTRA(ITR,ID)
             EMXBB(ID)=EMXBB(ID)+SG*EMTRA(ITR,ID)
           ABSOTI(ION,ID)=ABSOTI(ION,ID)+SG*ABTRA(ITR,ID)
+          AIONBB(ION,ID)=AIONBB(ION,ID)+SG*ABTRA(ITR,ID)
           EMISTI(ION,ID)=EMISTI(ION,ID)+SG*EMTRA(ITR,ID)
+          EIONBB(ION,ID)=EIONBB(ION,ID)+SG*EMTRA(ITR,ID)
    50    CONTINUE
       ENDIF
       IF(NLINES(IJ).LE.0) GO TO 200
@@ -43511,7 +43547,9 @@ C
             EMIS1(ID)=EMIS1(ID)+SG*EMTRA(ITR,ID)
             EMXBB(ID)=EMXBB(ID)+SG*EMTRA(ITR,ID)
           ABSOTI(ION,ID)=ABSOTI(ION,ID)+SG*ABTRA(ITR,ID)
+          AIONBB(ION,ID)=AIONBB(ION,ID)+SG*ABTRA(ITR,ID)
           EMISTI(ION,ID)=EMISTI(ION,ID)+SG*EMTRA(ITR,ID)
+          EIONBB(ION,ID)=EIONBB(ION,ID)+SG*EMTRA(ITR,ID)
    80    CONTINUE
   100 CONTINUE
   200 CONTINUE
@@ -43533,7 +43571,9 @@ C
             EMIS1(ID)=EMIS1(ID)+SG*EMTRA(ITR,ID)
             EMXBB(ID)=EMXBB(ID)+SG*EMTRA(ITR,ID)
           ABSOTI(ION,ID)=ABSOTI(ION,ID)+SG*ABTRA(ITR,ID)
+          AIONBB(ION,ID)=AIONBB(ION,ID)+SG*ABTRA(ITR,ID)
           EMISTI(ION,ID)=EMISTI(ION,ID)+SG*EMTRA(ITR,ID)
+          EIONBB(ION,ID)=EIONBB(ION,ID)+SG*EMTRA(ITR,ID)
         END DO
       ELSE
         DO ID=1,ND
@@ -43544,7 +43584,9 @@ C
             EMIS1(ID)=EMIS1(ID)+SG*EMTRA(ITR,ID)
             EMXBB(ID)=EMXBB(ID)+SG*EMTRA(ITR,ID)
           ABSOTI(ION,ID)=ABSOTI(ION,ID)+SG*ABTRA(ITR,ID)
+          AIONBB(ION,ID)=AIONBB(ION,ID)+SG*ABTRA(ITR,ID)
           EMISTI(ION,ID)=EMISTI(ION,ID)+SG*EMTRA(ITR,ID)
+          EIONBB(ION,ID)=EIONBB(ION,ID)+SG*EMTRA(ITR,ID)
         END DO
       ENDIF
   300 CONTINUE
@@ -43567,6 +43609,8 @@ C        still sum to ABSO1 after it has been applied
          OPXBB(ID)=OPXBB(ID)-EMXBB(ID)*XKF(ID)
        DO ION=1,NION
          ABSOTI(ION,ID)=ABSOTI(ION,ID)-EMISTI(ION,ID)*XKF(ID)
+         AIONBF(ION,ID)=AIONBF(ION,ID)-EIONBF(ION,ID)*XKF(ID)
+         AIONBB(ION,ID)=AIONBB(ION,ID)-EIONBB(ION,ID)*XKF(ID)
        END DO
          EMIS1(ID)=EMIS1(ID)*XKFB(ID)
          EMISC1(ID)=EMISC1(ID)*XKFB(ID)
