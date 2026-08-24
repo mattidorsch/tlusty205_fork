@@ -43198,7 +43198,12 @@ C     section that fills AIONBB is skipped otherwise.
       end if
   685 format(i5,1pe15.7/(1p8e10.3))
   686 format(i5,1pe15.7)
-  687 format(1p9e10.3)
+C     e13.4e3, not e10.3.  Fortran drops the E whenever the exponent needs
+C     three digits and the format has not said how wide it is, writing
+C     -5.5348-110, which no reader should have to guess at.  Naming the
+C     exponent width fixes that; the extra mantissa digit also helps where two
+C     components cancel and the printed values are much larger than their sum.
+  687 format(1p9e13.4e3)
   688 format(i5,1pe15.7,2i6)
   689 format(i5)
 C
