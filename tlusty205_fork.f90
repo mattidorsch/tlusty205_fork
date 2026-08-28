@@ -1485,9 +1485,13 @@ C
       common/ichndm/ichanm
       common/ipricr/iprcrs,nprcrs
 C 
-      PARAMETER(MVAR=215)
+      PARAMETER(MVAR=216)
 C     depth stride of the IPOPAC=3 per ion output; see COOLRT
       COMMON/OPSTEP/IDSTEP
+C     adaptive "lambda" iterations: 0 = off (always do NLAMBD of them),
+C     N > 0 = stop early once the populations have settled to 10**-N.
+C     See the DO ILAM loop in RESOLV.
+      COMMON/ADPLAM/IADLAM
       PARAMETER(INPFI=4)
       CHARACTER*(*) FINSTD
       CHARACTER*6 PVALUE(MVAR)
@@ -1546,7 +1550,7 @@ C
      *             'ILBC  ','IUBC  ','DERT  ','ICONRS','IMUCON',
      *             'IFPRAD','ICHANM','CUTLYM','CUTBAL','IHXENB',
      *             'IHGOM ','HGLIM ','IPRCRS','NPRCRS',
-     *             'IDSTEP'/
+     *             'IDSTEP','IADLAM'/
 C
       DATA PVALUE /'     0','     0','     3','     3','     1',
      *             '     0',' 1.D-3','     3','     0','     0',
@@ -1598,7 +1602,7 @@ C
      *             '     0','     0','  0.01','    10','    10',
      *             '     1','     1','    0,','    0.','     0',
      *             '     0',' 1.D18','     0','     0',
-     *             '    10'/
+     *             '    10','     0'/
 C
       DATA BLNK/'                    '/,BLNK6/'      '/
 C
@@ -1706,7 +1710,7 @@ C
      *             ILBC  ,IUBC  ,DERT  ,ICONRS,IMUCON,
      *             IFPRAD,ICHANM,CUTLYM,CUTBAL,IHXENB,
      *             IHGOM ,HGLIM ,IPRCRS,NPRCRS,
-     *             IDSTEP
+     *             IDSTEP,IADLAM
 C      
       IF(LTGREY) ISPODF=0
       IF(LTE) IFLEV=1
@@ -3419,7 +3423,9 @@ C
       INCLUDE 'INCLUDE/ALIPAR.FOR'
       INCLUDE 'INCLUDE/ARRAY1.FOR'
       common/icnrsp/iconrs
+      COMMON/ADPLAM/IADLAM
       DIMENSION PGR(MLVEXP)
+      DIMENSION POPLAM(MLEVEL,MDEPTH)
 C
 C     Initialization - procedure INILAM:
 C
@@ -3499,7 +3505,59 @@ C
          END IF
 C
          call lucy
+C
+C     Adaptive "lambda" iterations (IADLAM > 0).  Rather than always doing
+C     NLAMBD of them, stop once the populations have settled to 10**-IADLAM;
+C     NLAMBD then acts as a cap instead of a fixed count.  IADLAM = 0 (the
+C     default) keeps the original behaviour exactly.
+C
+C     CAUTION.  A small step-to-step change is precisely the signal that
+C     plain lambda iteration produces spuriously: it converges roughly as
+C     (1 - 1/tau), so at large optical depth it can crawl while still far
+C     from the solution.  That is the classic false convergence ALI exists
+C     to avoid, and this test cannot detect it.  Hence the floor of two
+C     iterations, a deliberately tight default threshold, and NLAMBD still
+C     capping the count.  This is a cost optimisation, not a guarantee.
+C
+         IF(IADLAM.GT.0) THEN
+            DPLAM=0.
+            IF(ILAM.GT.1) THEN
+               DO ID=1,ND
+                  PMX=0.
+                  DO I=1,NLEVEL
+                     IF(POPUL(I,ID).GT.PMX) PMX=POPUL(I,ID)
+                  END DO
+                  PFL=PMX*1.D-10
+                  DO I=1,NLEVEL
+                     IF(POPUL(I,ID).LE.PFL) GO TO 78
+                     IF(POPLAM(I,ID).LE.0.) GO TO 78
+                     IF(DPLAM.NE.DPLAM) GO TO 78
+                     DPL=ABS(POPUL(I,ID)/POPLAM(I,ID)-UN)
+                     IF(DPL.NE.DPL) THEN
+                        DPLAM=DPL
+                        GO TO 78
+                     END IF
+                     IF(DPL.GT.DPLAM) DPLAM=DPL
+   78                CONTINUE
+                  END DO
+               END DO
+            END IF
+            DO ID=1,ND
+               DO I=1,NLEVEL
+                  POPLAM(I,ID)=POPUL(I,ID)
+               END DO
+            END DO
+C           a NaN DPLAM fails this test, so a diverging model keeps the
+C           full count rather than exiting early
+            IF(ILAM.GT.1 .AND. DPLAM.LT.1.D1**(-IADLAM)) THEN
+               WRITE(6,679) ITER,ILAM,NLAMBD,DPLAM
+  679          FORMAT(' adaptive lambda: iter',I4,' stopped after',I3,
+     *                ' of',I3,'  max rel. pop. change',1PE10.2)
+               GO TO 79
+            END IF
+         END IF
       END DO
+   79 CONTINUE
 C
    80 IF(ITER.EQ.1.OR.LFIN) CALL ROSSTD(0)
 C
@@ -23615,7 +23673,19 @@ C           update index of level with max. change
    12    CONTINUE
          if(inre.gt.0) then
             cht=chang(nfreqe+inre,id)
+C
+C     Same idiom as the two maxima above, and needed for the same reason:
+C     CHMT decides below whether the lambda iterations may be cut back to
+C     NLAMT.  With a plain .GE. a NaN compares false, CHMT stays 0., and a
+C     diverging model has its lambda iterations reduced - exactly backwards.
+C
+            if(chmt.ne.chmt) go to 13
+            if(cht.ne.cht) then
+               chmt=cht
+               go to 13
+            end if
             if(abs(cht).ge.abs(chmt)) chmt=abs(cht)
+   13       continue
          end if
          if(inpc.gt.0) che=chang(nfreqe+inpc,id)
 C
