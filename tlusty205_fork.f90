@@ -1485,7 +1485,9 @@ C
       common/ichndm/ichanm
       common/ipricr/iprcrs,nprcrs
 C 
-      PARAMETER(MVAR=214)
+      PARAMETER(MVAR=215)
+C     depth stride of the IPOPAC=3 per ion output; see COOLRT
+      COMMON/OPSTEP/IDSTEP
       PARAMETER(INPFI=4)
       CHARACTER*(*) FINSTD
       CHARACTER*6 PVALUE(MVAR)
@@ -1543,7 +1545,8 @@ C
      *             'ICOOLP','IPRIND','IPRINP','ICHCKP','IPOPAC',
      *             'ILBC  ','IUBC  ','DERT  ','ICONRS','IMUCON',
      *             'IFPRAD','ICHANM','CUTLYM','CUTBAL','IHXENB',
-     *             'IHGOM ','HGLIM ','IPRCRS','NPRCRS'/
+     *             'IHGOM ','HGLIM ','IPRCRS','NPRCRS',
+     *             'IDSTEP'/
 C
       DATA PVALUE /'     0','     0','     3','     3','     1',
      *             '     0',' 1.D-3','     3','     0','     0',
@@ -1594,7 +1597,8 @@ C
      *             '     0','     0','     1','     0','     0',
      *             '     0','     0','  0.01','    10','    10',
      *             '     1','     1','    0,','    0.','     0',
-     *             '     0',' 1.D18','     0','     0'/
+     *             '     0',' 1.D18','     0','     0',
+     *             '    10'/
 C
       DATA BLNK/'                    '/,BLNK6/'      '/
 C
@@ -1701,7 +1705,8 @@ C
      *             ICOOLP,IPRIND,IPRINP,ICHCKP,IPOPAC,
      *             ILBC  ,IUBC  ,DERT  ,ICONRS,IMUCON,
      *             IFPRAD,ICHANM,CUTLYM,CUTBAL,IHXENB,
-     *             IHGOM ,HGLIM ,IPRCRS,NPRCRS
+     *             IHGOM ,HGLIM ,IPRCRS,NPRCRS,
+     *             IDSTEP
 C      
       IF(LTGREY) ISPODF=0
       IF(LTE) IFLEV=1
@@ -15189,7 +15194,12 @@ C                 CHANG,CHM,CHMT
 C
 C     STOP if changes become too large
 C
-      IF(ITER.NE.1 .AND. ABS(CHMX).GT.1.D16) THEN
+C
+C     Negated .LE. again: this is the guard for "the corrections have gone
+C     absurd", and a NaN is the most absurd correction there is, but .GT.
+C     compares false against it and lets the run grind on to NITER.
+C
+      IF(ITER.NE.1 .AND. .NOT.(ABS(CHMX).LE.1.D16)) THEN
          WRITE(6,610) ITER,CHMX
          WRITE(10,610) ITER,CHMX
          STOP
@@ -15520,7 +15530,12 @@ C
 C
 C     STOP if changes become too large
 C
-      IF(ITER.NE.1 .AND. ABS(CHMX).GT.1.D16) THEN
+C
+C     Negated .LE. again: this is the guard for "the corrections have gone
+C     absurd", and a NaN is the most absurd correction there is, but .GT.
+C     compares false against it and lets the run grind on to NITER.
+C
+      IF(ITER.NE.1 .AND. .NOT.(ABS(CHMX).LE.1.D16)) THEN
          WRITE(6,610) ITER,CHMX
          WRITE(10,610) ITER,CHMX
          STOP
@@ -23563,6 +23578,19 @@ C
              II=INDLGZ(I-NFREQE-INSE+1)
                IF(RPOP0(II,ID).LT.POPZCH) GO TO 10
             END IF
+C
+C     A NaN has to win this maximum and then stay won.  Every comparison
+C     against a NaN is false, so the bare .LT. below silently drops it and
+C     CH keeps its 0. start - which is how a model that is entirely NaN
+C     used to reach LFIN as a converged one.  The two explicit x.NE.x
+C     tests are the only spelling that survives -O3 here: a negated .LT.
+C     lets the NaN in but a later ordinary depth then overwrites it.
+C
+            IF(CH.NE.CH) GO TO 10
+            IF(CHANG(I,ID).NE.CHANG(I,ID)) THEN
+               CH=CHANG(I,ID)
+               GO TO 10
+            END IF
             IF(ABS(CHANG(I,ID)).LT.ABS(CH)) GO TO 10
             CH=CHANG(I,ID)
    10    CONTINUE
@@ -23608,6 +23636,15 @@ C     at all depths
 C
       CHM=0.
       DO 20 I=1,ND
+C
+C     Same idiom as the per-depth maximum above, and for the same reason:
+C     CHM feeds CHMX, and CHMX decides LFIN.
+C
+         IF(CHM.NE.CHM) GO TO 20
+         IF(CHANM(I).NE.CHANM(I)) THEN
+            CHM=CHANM(I)
+            GO TO 20
+         END IF
          IF(ABS(CHANM(I)).GE.ABS(CHM)) CHM=CHANM(I)
    20 CONTINUE
 C
@@ -25474,6 +25511,12 @@ c
       dimension p9a(190),p9b(170)
       parameter (xen=2.302585093,xmil=0.001)
 c
+c     P?A(K) covers IT = T/1000 as K = IT-10, so it ends at IT=200; P?B(K)
+c     covers K = IT-180 and ends at IT=350.  The two overlap: P?B(1:20)
+c     repeats P?A(171:190) for every ion.  Interpolation reads K and K+1,
+c     so the last IT either table can serve is one below its end - 199 and
+c     349 - which is where the tests below come from.
+c
       data g0/28.,25.,6.,25.,28.,21./
 c
       data p4a/
@@ -25705,33 +25748,39 @@ c
      .    2.162,2.165,2.168,2.171,2.175,2.178,2.181,2.184,2.187,2.190,
      .    2.193,2.196,2.199,2.202,2.205,2.208,2.212,2.215,2.218,2.221/
 c
-      if(t.lt.12000.) then
+c     Below the table - and for a T that is not a number at all - fall back
+c     to the ground state weight.  The negated .GE. is deliberate: NaN
+c     compares false against everything, so the plain T.LT.12000 this
+c     replaces let it through, and INT() of a NaN saturates to -HUGE(0),
+c     which indexed the tables some 16 GB out of bounds.
+c
+      if(.not.(t.ge.12000.)) then
         pf=g0(ion-3)
         dut=0.
         dun=0.
         return
       endif
 c
-      it=int(t/1000.)
+c     Clamp before the conversion, not after: INT() of anything beyond the
+c     integer range has already saturated by the time IT could be tested,
+c     which is why the IT.GE.350 clamp below never fired on its own.  Above
+c     the table the partition function is held at its last tabulated value
+c     instead of being extrapolated on the final slope.
+c
+      tc=min(t,350000.d0)
+      it=int(tc/1000.)
       if(it.ge.350) it=349
       t1=1000.*it
-      t2=t1+1000.
-C  998 format(i4,e9.3)
       if(ion.eq.4) then
-C        if(t.le.200000.) then
-        if(t.le.200000.) then
+        if(it.lt.200) then
           xu1=p4a(it-10)
           xu2=p4a(it-9)
         else
-C          write(*,*)'it=',it,' t=',t
-C          WRITE(6,998) it, t
-          write(*,*) 'it',it
-          WRITE(10,*) it, t
           xu1=p4b(it-180)
           xu2=p4b(it-179)
         endif
       else if(ion.eq.5) then
-        if(t.le.200000.) then
+        if(it.lt.200) then
           xu1=p5a(it-10)
           xu2=p5a(it-9)
         else
@@ -25739,7 +25788,7 @@ C          WRITE(6,998) it, t
           xu2=p5b(it-179)
         endif
       else if(ion.eq.6) then
-        if(t.le.200000.) then
+        if(it.lt.200) then
           xu1=p6a(it-10)
           xu2=p6a(it-9)
         else
@@ -25747,7 +25796,7 @@ C          WRITE(6,998) it, t
           xu2=p6b(it-179)
         endif
       else if(ion.eq.7) then
-        if(t.le.200000.) then
+        if(it.lt.200) then
           xu1=p7a(it-10)
           xu2=p7a(it-9)
         else
@@ -25755,7 +25804,7 @@ C          WRITE(6,998) it, t
           xu2=p7b(it-179)
         endif
       else if(ion.eq.8) then
-        if(t.le.200000.) then
+        if(it.lt.200) then
           xu1=p8a(it-10)
           xu2=p8a(it-9)
         else
@@ -25763,7 +25812,7 @@ C          WRITE(6,998) it, t
           xu2=p8b(it-179)
         endif
       else if(ion.eq.9) then
-        if(t.le.200000.) then
+        if(it.lt.200) then
           xu1=p9a(it-10)
           xu2=p9a(it-9)
         else
@@ -25773,7 +25822,7 @@ C          WRITE(6,998) it, t
       endif
 c
       dxt=xmil*(xu2-xu1)
-      xu=xu1+(t-t1)*dxt
+      xu=xu1+(tc-t1)*dxt
       pf=exp(xen*xu)
       dut=xen*pf*dxt
       dun=0.
@@ -43113,7 +43162,10 @@ C
      *              OPXBB(MDEPTH),EMXBF(MDEPTH),EMXFF(MDEPTH),
      *              EMXADD(MDEPTH),EMXBB(MDEPTH)
       COMMON/OPION/AIONBF(MION,MDEPTH),AIONBB(MION,MDEPTH),
-     *             EIONBF(MION,MDEPTH),EIONBB(MION,MDEPTH)
+     *             AIONFF(MION,MDEPTH),AIONAD(MION,MDEPTH),
+     *             EIONBF(MION,MDEPTH),EIONBB(MION,MDEPTH),
+     *             EIONFF(MION,MDEPTH),EIONAD(MION,MDEPTH)
+      COMMON/OPSTEP/IDSTEP
 C
 C     Continuum frequencies are a SUBSET of the full grid, addressed as
 C     FREQ(IFREQB(IC)) for IC=1,NFREQC - the same idiom used everywhere
@@ -43168,17 +43220,21 @@ C     Unit 89, not 87: ICOOLP>=2 writes the per ion cooling table to 87, so
 C     sharing it meant IPOPAC=2 and ICOOLP>=2 could not be asked for together
 C     and one run could not produce the whole diagnostic set.
 C     IPOPAC=3 adds the per ion split on unit 103, at every IDSTEP-th depth.
-C     Every depth would run to hundreds of megabytes; a stride keeps it to a
-C     few tens while still showing how the ions trade places with depth.
+C     Every depth would run to hundreds of megabytes, so the default stride is
+C     10; set IDSTEP in the non-standard flags to choose the depths a study
+C     actually needs.  IDSTEP=1 writes them all.
 C     Like the bound-bound column it needs ICOOLP non-zero, since the line
 C     section that fills AIONBB is skipped otherwise.
       if(ipopac.eq.3) then
          if(icfrq(ij).gt.0) then
-            idstep=10
-            write(103,688) icfrq(ij),freq(ij),nion,(nd+idstep-1)/idstep
+            if(idstep.lt.1) idstep=10
+            write(103,688) icfrq(ij),freq(ij),nion,
+     *                     (nd+idstep-1)/idstep,4
             do id=1,nd,idstep
                write(103,689) id
                write(103,687) (aionbf(ion,id),ion=1,nion)
+               write(103,687) (aionff(ion,id),ion=1,nion)
+               write(103,687) (aionad(ion,id),ion=1,nion)
                write(103,687) (aionbb(ion,id),ion=1,nion)
             end do
          end if
@@ -43204,7 +43260,7 @@ C     -5.5348-110, which no reader should have to guess at.  Naming the
 C     exponent width fixes that; the extra mantissa digit also helps where two
 C     components cancel and the printed values are much larger than their sum.
   687 format(1p9e13.4e3)
-  688 format(i5,1pe15.7,2i6)
+  688 format(i5,1pe15.7,3i6)
   689 format(i5)
 C
   500 CONTINUE
@@ -43294,7 +43350,9 @@ C     The same split again, but kept per ion, so IPOPAC=3 can say which ion
 C     carries the bound-free and which the bound-bound at a given wavelength.
 C     ABSOTI already holds the per ion total; these are its two halves.
       COMMON/OPION/AIONBF(MION,MDEPTH),AIONBB(MION,MDEPTH),
-     *             EIONBF(MION,MDEPTH),EIONBB(MION,MDEPTH)
+     *             AIONFF(MION,MDEPTH),AIONAD(MION,MDEPTH),
+     *             EIONBF(MION,MDEPTH),EIONBB(MION,MDEPTH),
+     *             EIONFF(MION,MDEPTH),EIONAD(MION,MDEPTH)
       PARAMETER (C14=2.99793D14, CFF1=1.3727D-25)
 C
 C     initialize
@@ -43323,8 +43381,12 @@ C
           ABSOTI(ION,ID)=0.
           AIONBF(ION,ID)=0.
           AIONBB(ION,ID)=0.
+          AIONFF(ION,ID)=0.
+          AIONAD(ION,ID)=0.
           EIONBF(ION,ID)=0.
           EIONBB(ION,ID)=0.
+          EIONFF(ION,ID)=0.
+          EIONAD(ION,ID)=0.
           EMISTI(ION,ID)=0.
        END DO
       END DO
@@ -43434,7 +43496,9 @@ C
                EMIS1(ID)=EMIS1(ID)+ABSOFF
                EMXFF(ID)=EMXFF(ID)+ABSOFF
              ABSOTI(ION,ID)=ABSOTI(ION,ID)+ABSOFF
+             AIONFF(ION,ID)=AIONFF(ION,ID)+ABSOFF
              EMISTI(ION,ID)=EMISTI(ION,ID)+ABSOFF
+             EIONFF(ION,ID)=EIONFF(ION,ID)+ABSOFF
             END DO
 C
 C         hydrogenic with exact Gaunt factor 
@@ -43452,7 +43516,9 @@ C
                EMIS1(ID)=EMIS1(ID)+ABSOFF
                EMXFF(ID)=EMXFF(ID)+ABSOFF
              ABSOTI(ION,ID)=ABSOTI(ION,ID)+ABSOFF
+             AIONFF(ION,ID)=AIONFF(ION,ID)+ABSOFF
              EMISTI(ION,ID)=EMISTI(ION,ID)+ABSOFF
+             EIONFF(ION,ID)=EIONFF(ION,ID)+ABSOFF
             END DO
 C
 C         H minus free-free opacity
@@ -43465,7 +43531,9 @@ C
                EMIS1(ID)=EMIS1(ID)+ABSOFF
                EMXFF(ID)=EMXFF(ID)+ABSOFF
              ABSOTI(ION,ID)=ABSOTI(ION,ID)+ABSOFF
+             AIONFF(ION,ID)=AIONFF(ION,ID)+ABSOFF
              EMISTI(ION,ID)=EMISTI(ION,ID)+ABSOFF
+             EIONFF(ION,ID)=EIONFF(ION,ID)+ABSOFF
             END DO
 C
 C         special evaluation of the cross-section
@@ -43479,7 +43547,9 @@ C
                EMIS1(ID)=EMIS1(ID)+ABSOFF
                EMXFF(ID)=EMXFF(ID)+ABSOFF
              ABSOTI(ION,ID)=ABSOTI(ION,ID)+ABSOFF
+             AIONFF(ION,ID)=AIONFF(ION,ID)+ABSOFF
              EMISTI(ION,ID)=EMISTI(ION,ID)+ABSOFF
+             EIONFF(ION,ID)=EIONFF(ION,ID)+ABSOFF
             END DO
          END IF
    40 CONTINUE
@@ -43496,7 +43566,9 @@ C
             EMXADD(ID)=EMXADD(ID)+EMAD
             SCAT1(ID)=SCAT1(ID)+SCAD
           ABSOTI(IELH,ID)=ABSOTI(IELH,ID)+ABAD
+          AIONAD(IELH,ID)=AIONAD(IELH,ID)+ABAD
           EMISTI(IELH,ID)=EMISTI(IELH,ID)+EMAD
+          EIONAD(IELH,ID)=EIONAD(IELH,ID)+EMAD
          END DO
       END IF
 C
@@ -43616,6 +43688,8 @@ C        still sum to ABSO1 after it has been applied
          ABSOTI(ION,ID)=ABSOTI(ION,ID)-EMISTI(ION,ID)*XKF(ID)
          AIONBF(ION,ID)=AIONBF(ION,ID)-EIONBF(ION,ID)*XKF(ID)
          AIONBB(ION,ID)=AIONBB(ION,ID)-EIONBB(ION,ID)*XKF(ID)
+         AIONFF(ION,ID)=AIONFF(ION,ID)-EIONFF(ION,ID)*XKF(ID)
+         AIONAD(ION,ID)=AIONAD(ION,ID)-EIONAD(ION,ID)*XKF(ID)
        END DO
          EMIS1(ID)=EMIS1(ID)*XKFB(ID)
          EMISC1(ID)=EMISC1(ID)*XKFB(ID)
@@ -47472,7 +47546,12 @@ c
 C
 C     STOP if changes become too large
 C
-      IF(ITER.NE.1 .AND. ABS(CHMX).GT.1.D16) THEN
+C
+C     Negated .LE. again: this is the guard for "the corrections have gone
+C     absurd", and a NaN is the most absurd correction there is, but .GT.
+C     compares false against it and lets the run grind on to NITER.
+C
+      IF(ITER.NE.1 .AND. .NOT.(ABS(CHMX).LE.1.D16)) THEN
          WRITE(6,610) ITER,CHMX
          WRITE(10,610) ITER,CHMX
          STOP
