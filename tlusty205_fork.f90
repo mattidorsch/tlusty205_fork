@@ -1488,9 +1488,8 @@ C
       PARAMETER(MVAR=216)
 C     depth stride of the IPOPAC=3 per ion output; see COOLRT
       COMMON/OPSTEP/IDSTEP
-C     adaptive "lambda" iterations: 0 = off (always do NLAMBD of them),
-C     N > 0 = stop early once the populations have settled to 10**-N.
-C     See the DO ILAM loop in RESOLV.
+C     adaptive "lambda" iterations; 0 = off, N > 0 = stop once the
+C     populations have settled to 10**-N.  See the DO ILAM loop in RESOLV.
       COMMON/ADPLAM/IADLAM
       PARAMETER(INPFI=4)
       CHARACTER*(*) FINSTD
@@ -3506,18 +3505,14 @@ C
 C
          call lucy
 C
-C     Adaptive "lambda" iterations (IADLAM > 0).  Rather than always doing
-C     NLAMBD of them, stop once the populations have settled to 10**-IADLAM;
-C     NLAMBD then acts as a cap instead of a fixed count.  IADLAM = 0 (the
-C     default) keeps the original behaviour exactly.
+C     Adaptive "lambda" iterations (IADLAM > 0): stop once the populations
+C     have settled to 10**-IADLAM, capped at NLAMBD.  IADLAM = 0 keeps the
+C     original fixed count.
 C
-C     CAUTION.  A small step-to-step change is precisely the signal that
-C     plain lambda iteration produces spuriously: it converges roughly as
-C     (1 - 1/tau), so at large optical depth it can crawl while still far
-C     from the solution.  That is the classic false convergence ALI exists
-C     to avoid, and this test cannot detect it.  Hence the floor of two
-C     iterations, a deliberately tight default threshold, and NLAMBD still
-C     capping the count.  This is a cost optimisation, not a guarantee.
+C     Lambda iteration also stalls spuriously at large optical depth, where
+C     it converges as (1 - 1/tau).  This test cannot tell that from real
+C     settling, hence the floor of two iterations and the cap.  A cost
+C     optimisation, not a guarantee.
 C
          IF(IADLAM.GT.0) THEN
             DPLAM=0.
@@ -3548,13 +3543,20 @@ C
                END DO
             END DO
 C           a NaN DPLAM fails this test, so a diverging model keeps the
-C           full count rather than exiting early
+C           full count
             IF(ILAM.GT.1 .AND. DPLAM.LT.1.D1**(-IADLAM)) THEN
                WRITE(6,679) ITER,ILAM,NLAMBD,DPLAM
   679          FORMAT(' adaptive lambda: iter',I4,' stopped after',I3,
      *                ' of',I3,'  max rel. pop. change',1PE10.2)
                GO TO 79
             END IF
+C           report where the criterion stood at the cap, so IADLAM can be
+C           set from measured values
+            IF(ILAM.EQ.NLAMBD .AND. NLAMBD.GT.1) WRITE(6,678) ITER,
+     *         NLAMBD,DPLAM,1.D1**(-IADLAM)
+  678       FORMAT(' adaptive lambda: iter',I4,' ran all',I3,
+     *             '  max rel. pop. change',1PE10.2,
+     *             '  threshold',1PE10.2)
          END IF
       END DO
    79 CONTINUE
@@ -23637,12 +23639,11 @@ C
                IF(RPOP0(II,ID).LT.POPZCH) GO TO 10
             END IF
 C
-C     A NaN has to win this maximum and then stay won.  Every comparison
-C     against a NaN is false, so the bare .LT. below silently drops it and
-C     CH keeps its 0. start - which is how a model that is entirely NaN
-C     used to reach LFIN as a converged one.  The two explicit x.NE.x
-C     tests are the only spelling that survives -O3 here: a negated .LT.
-C     lets the NaN in but a later ordinary depth then overwrites it.
+C     A NaN must win this maximum and stay won.  Comparisons against a NaN
+C     are false, so the bare .LT. below drops it and CH keeps its 0. start,
+C     which is how an all-NaN model reached LFIN as converged.  The explicit
+C     x.NE.x tests are the only spelling that survives -O3: a negated .LT.
+C     admits the NaN, but a later ordinary depth then overwrites it.
 C
             IF(CH.NE.CH) GO TO 10
             IF(CHANG(I,ID).NE.CHANG(I,ID)) THEN
@@ -23674,10 +23675,9 @@ C           update index of level with max. change
          if(inre.gt.0) then
             cht=chang(nfreqe+inre,id)
 C
-C     Same idiom as the two maxima above, and needed for the same reason:
-C     CHMT decides below whether the lambda iterations may be cut back to
-C     NLAMT.  With a plain .GE. a NaN compares false, CHMT stays 0., and a
-C     diverging model has its lambda iterations reduced - exactly backwards.
+C     Same idiom as the maximum above.  CHMT decides below whether the
+C     lambda iterations may be cut back to NLAMT; with a plain .GE. a NaN
+C     leaves CHMT at 0., cutting them back on a diverging model.
 C
             if(chmt.ne.chmt) go to 13
             if(cht.ne.cht) then
@@ -25581,11 +25581,10 @@ c
       dimension p9a(190),p9b(170)
       parameter (xen=2.302585093,xmil=0.001)
 c
-c     P?A(K) covers IT = T/1000 as K = IT-10, so it ends at IT=200; P?B(K)
-c     covers K = IT-180 and ends at IT=350.  The two overlap: P?B(1:20)
+c     P?A(K) covers IT = T/1000 as K = IT-10 and ends at IT=200; P?B(K)
+c     covers K = IT-180 and ends at IT=350.  They overlap: P?B(1:20)
 c     repeats P?A(171:190) for every ion.  Interpolation reads K and K+1,
-c     so the last IT either table can serve is one below its end - 199 and
-c     349 - which is where the tests below come from.
+c     so the last usable IT is 199 and 349 - hence the tests below.
 c
       data g0/28.,25.,6.,25.,28.,21./
 c
@@ -25818,11 +25817,10 @@ c
      .    2.162,2.165,2.168,2.171,2.175,2.178,2.181,2.184,2.187,2.190,
      .    2.193,2.196,2.199,2.202,2.205,2.208,2.212,2.215,2.218,2.221/
 c
-c     Below the table - and for a T that is not a number at all - fall back
-c     to the ground state weight.  The negated .GE. is deliberate: NaN
-c     compares false against everything, so the plain T.LT.12000 this
-c     replaces let it through, and INT() of a NaN saturates to -HUGE(0),
-c     which indexed the tables some 16 GB out of bounds.
+c     Below the table, and for a T that is not a number, fall back to the
+c     ground state weight.  The negated .GE. is deliberate: NaN compares
+c     false against everything, so the plain T.LT.12000 let it through, and
+c     INT() of a NaN saturates to -HUGE(0), indexing 16 GB out of bounds.
 c
       if(.not.(t.ge.12000.)) then
         pf=g0(ion-3)
@@ -25834,8 +25832,8 @@ c
 c     Clamp before the conversion, not after: INT() of anything beyond the
 c     integer range has already saturated by the time IT could be tested,
 c     which is why the IT.GE.350 clamp below never fired on its own.  Above
-c     the table the partition function is held at its last tabulated value
-c     instead of being extrapolated on the final slope.
+c     the table the partition function is held at its last tabulated value,
+c     not extrapolated on the final slope.
 c
       tc=min(t,350000.d0)
       it=int(tc/1000.)
