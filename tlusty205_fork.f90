@@ -17121,6 +17121,17 @@ C
       NRE=NFREQE+INRE
       NPC=NFREQE+INPC
       NSE=NFREQE+INSE-1
+C
+C     GN and GP are locals, not COMMON; BRTE and BRE set them for their
+C     own use.  Unset here, every GN* and GP* term below is zero while
+C     VECL keeps those terms in full.
+C
+      GP=0.
+      GN=UN
+      IF(INMP.GT.0) THEN
+         GP=UN
+         GN=0.
+      END IF
 c
 c     the case of fixed mass density
 c
@@ -30552,7 +30563,11 @@ c
       flush(UNIT=6)
       flush(UNIT=10)
    10 format(1x,a,2x,2i10)
-      stop
+c
+c     every caller of QUIT is an error, and a bare STOP returns 0, which
+c     a driver cannot tell from a finished model.
+c
+      stop 1
       end
 C
 C
@@ -35372,6 +35387,7 @@ C
       DIMENSION PGT(MDEPTH),GGRT(MDEPTH),XGRD(MDEPTH),XGRD0(10)
       DIMENSION XGRD1(20),XGRD2(20)
       DIMENSION IIGR(MFREQ)
+      DIMENSION TAURD(MDEPTH),NSKD(MDEPTH)
       PARAMETER(PGRD=4.1916825D-10)
       DATA XGRD0/0.1,0.3,0.5,0.7,0.9,0.92,0.94,0.96,0.98,0.99/
       DATA XGRD1/0.1,0.2,0.3,0.4,0.5,0.6,0.65,0.7,0.75,0.8,
@@ -35470,6 +35486,7 @@ C      only if XGRAD<=0
         CALL INDEXX(NFREQ,GRADI,IIGR)
       GRAD(ID)=GRADA(ID)
       GGRT0=GGRT(ID)
+      NSK=0
       
       IF(XGRAD.GT.0. .AND. ID.GT.1) THEN
         DO IJ=1,NFREQ
@@ -35477,6 +35494,7 @@ C      only if XGRAD<=0
           IF(LSKIP(ID,IJ)) THEN
             GGRT0=GGRT0-GRADI(IJ)
             GRAD(ID)=GRAD(ID)-GRADI(IJ)
+            NSK=NSK+1
           END IF
         END DO
       GO TO 110
@@ -35485,7 +35503,6 @@ C      only if XGRAD<=0
       IF(ID.GE.ND-1) GO TO 110
 
         IJR=NFREQ
-        NSK=0
         DO WHILE(GRAD(ID).GT.XGR0 .AND. IJR.GT.0)
           IJ=IIGR(IJR)
         IF(IJLIN(IJ).EQ.0 .AND. NLINES(IJ).EQ.0) GO TO 99
@@ -35560,6 +35577,8 @@ C      only if XGRAD<=0
           DTAUR=DELDM(ID-1)*(ABROSD(ID)+ABROSD(ID-1))
           TAUR=TAUR+DTAUR
       END IF
+      TAURD(ID)=TAUR
+      NSKD(ID)=NSK
       
       rgrt=ggrt(id)/ggrt0
       if(rgrt.gt.0.) then
@@ -35569,6 +35588,25 @@ C      only if XGRAD<=0
       end if
       
       END DO
+C
+C     Radiative acceleration in units of the gravity, per depth: GRADA
+C     as the opacity exerts it, GRAD after XGRAD rejects the strongest
+C     contributors.  GRADA/g near one marks the Eddington limit.
+C
+      IF(IPRINT.GT.0 .OR. LFIN .OR. ITER.LE.1) THEN
+        WRITE(6,613) ITER
+        DO ID=1,ND
+          WRITE(6,614) ID,TAURD(ID),GRADA(ID)/GRAV,GRAD(ID)/GRAV,
+     *                 XGRD(ID),NSKD(ID)
+        END DO
+      END IF
+  613 FORMAT(/' RADIATIVE ACCELERATION IN UNITS OF G;'
+     *        ' GLOBAL ITERATION =',I4/
+     *        '   ID    TAU_ROSS    GRAD/G    GRAD/G     XGRAD',
+     *        '     FREQ.'/
+     *        '                       (full) (limited)     limit',
+     *        '  rejected')
+  614 FORMAT(I5,1P4E10.2,I10)
   612 FORMAT(' AUTOMATIC EXPLICIT FREQ.  ',1PE12.6,3I8)
 
       RETURN
