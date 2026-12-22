@@ -1485,12 +1485,23 @@ C
       common/ichndm/ichanm
       common/ipricr/iprcrs,nprcrs
 C 
-      PARAMETER(MVAR=216)
+      PARAMETER(MVAR=221)
 C     depth stride of the IPOPAC=3 per ion output; see COOLRT
       COMMON/OPSTEP/IDSTEP
 C     adaptive "lambda" iterations; 0 = off, N > 0 = stop once the
 C     populations have settled to 10**-N.  See the DO ILAM loop in RESOLV.
       COMMON/ADPLAM/IADLAM
+C     trace-population handling (all off at 0.):
+C     POPCHL - levels below this fraction of their element's total
+C              population are excluded from the convergence criterion
+C              (PRCHAN); TRCLIM - same kind of fraction, below which the
+C              linearization correction is clipped to a factor DPSTRC
+C              per iteration (SOLVE/SOLVES, fractions from LEVGRP).
+      COMMON/TRCPAR/POPCHL,TRCLIM,DPSTRC
+C     start-up under-relaxation: for ITER <= NITORX the population
+C     corrections are multiplied by ORELA1 instead of ORELAX, damping
+C     the first Newton steps after a large (Teff, log g) restart jump.
+      COMMON/ORLX1/ORELA1,NITORX
       PARAMETER(INPFI=4)
       CHARACTER*(*) FINSTD
       CHARACTER*6 PVALUE(MVAR)
@@ -1549,7 +1560,9 @@ C
      *             'ILBC  ','IUBC  ','DERT  ','ICONRS','IMUCON',
      *             'IFPRAD','ICHANM','CUTLYM','CUTBAL','IHXENB',
      *             'IHGOM ','HGLIM ','IPRCRS','NPRCRS',
-     *             'IDSTEP','IADLAM'/
+     *             'IDSTEP','IADLAM',
+     *             'POPCHL','TRCLIM','DPSTRC',
+     *             'ORELA1','NITORX'/
 C
       DATA PVALUE /'     0','     0','     3','     3','     1',
      *             '     0',' 1.D-3','     3','     0','     0',
@@ -1601,7 +1614,9 @@ C
      *             '     0','     0','  0.01','    10','    10',
      *             '     1','     1','    0,','    0.','     0',
      *             '     0',' 1.D18','     0','     0',
-     *             '    10','     0'/
+     *             '    10','     0',
+     *             '    0.','    0.','  1.25',
+     *             '    1.','     0'/
 C
       DATA BLNK/'                    '/,BLNK6/'      '/
 C
@@ -1709,7 +1724,9 @@ C
      *             ILBC  ,IUBC  ,DERT  ,ICONRS,IMUCON,
      *             IFPRAD,ICHANM,CUTLYM,CUTBAL,IHXENB,
      *             IHGOM ,HGLIM ,IPRCRS,NPRCRS,
-     *             IDSTEP,IADLAM
+     *             IDSTEP,IADLAM,
+     *             POPCHL,TRCLIM,DPSTRC,
+     *             ORELA1,NITORX
 C      
       IF(LTGREY) ISPODF=0
       IF(LTE) IFLEV=1
@@ -1798,6 +1815,13 @@ c
       if(nlambd.gt.mlambd) CALL QUIT('nlambd.gt.mlambd',nlambd,mlambd)
       if(iacc.le.2) CALL QUIT('Ng too early',iacc,iacc)
       if(nmu.gt.mmu) CALL QUIT('nmu.gt.mmu',nmu,mmu)
+c
+c     sanity for the new trace/under-relaxation keywords: ORELA1 = 0
+c     would zero every population correction, and DPSTRC <= 1 is not a
+c     usable clipping factor
+c
+      if(orela1.le.0.) orela1=1.d0
+      if(dpstrc.le.1.d0) dpstrc=1.25d0
       RETURN
       END
 C
@@ -1817,6 +1841,11 @@ c
       INCLUDE 'INCLUDE/ITERAT.FOR'
       INCLUDE 'INCLUDE/ODFPAR.FOR'
       INCLUDE 'INCLUDE/ALIPAR.FOR'
+      common/ichndm/ichanm
+      COMMON/OPSTEP/IDSTEP
+      COMMON/ADPLAM/IADLAM
+      COMMON/TRCPAR/POPCHL,TRCLIM,DPSTRC
+      COMMON/ORLX1/ORELA1,NITORX
 C
       if(lchc) ichc=1
       write(6,602)
@@ -1855,6 +1884,8 @@ C
      *             ABPLA0,ABPMIN,
      *             DION0 ,NDGREY,IDGREY,NCONIT,IPRING,
      *             IHM   ,IH2   ,IH2P
+      write(6,607) IFPRAD,ICHANM,IADLAM,IDSTEP,
+     *             POPCHL,TRCLIM,DPSTRC,ORELA1,NITORX
 c
   602 FORMAT('ISPLIN=',I6,2X,'IRTE  =',I6,2X,'IBC   =',I6,2X,
      *       'ILMCOR=',I6,2X,'ILPSCT=',I6,2X/
@@ -1916,6 +1947,10 @@ c
      *       'DION0 =',0PF6.3,2X,'NDGREY=',I6,2X,'IDGREY=',I6,2X,
      *       'NCONIT=',I6,2X,'IPRING=',I6,2X/
      *       'IHM   =',I6,2X,'IH2   =',I6,2X,'IH2P  =',I6,2X/)
+  607 FORMAT('IFPRAD=',I6,2X,'ICHANM=',I6,2X,'IADLAM=',I6,2X,
+     *       'IDSTEP=',I6/
+     *       'POPCHL=',1PE6.0,2X,'TRCLIM=',1PE6.0,2X,
+     *       'DPSTRC=',0PF6.2,2X,'ORELA1=',F6.3,2X,'NITORX=',I6/)
 C
 C     Outdated options (or options not yet implemented 
 C                       for distributed processing!)
@@ -2468,12 +2503,13 @@ C
             ENEV(I,J)=xio(J,I)
          END DO
 c
-         if(i.ge.9) then
+c        xio2, xio3 and idat end at zinc
+         if(i.ge.9.and.i.le.30) then
          do j=9,17
             enev(i,j)=xio2(j-8,i-8)
          end do
          endif
-         if(i.ge.18) then
+         if(i.ge.18.and.i.le.30) then
 c        xio3: j -> ionization stage
 c        xio3: i -> z
 C         do j=18,30
@@ -2483,8 +2519,11 @@ C         do j=18,30
          end if
 c
          LGR(I)=.FALSE.
+         IF(I.GT.30.AND.MODPF(I).GT.0) MODPF(I)=0
          IF(MODPF(I).GT.0) IFOPPF=1
-         IF(IFOPPF.EQ.2.and.idat(i).gt.0) MODPF(I)=1
+         IF(IFOPPF.EQ.2.and.i.le.30) THEN
+            IF(idat(i).gt.0) MODPF(I)=1
+         END IF
          if(modpf(i).gt.0) then
             if(idat(i).eq.0) modpf(i)=0
             if(modpf(i).gt.0) then
@@ -3879,6 +3918,7 @@ C     if needed, formal solution of the hydrostatic equilibrium to get
 C     new total particle density, and possibly electron density
 C
       IF(IHECOR.GE.2) THEN
+         NHECGD=0
          ID=1
          PTUR=HALF*VTURB(ID)*VTURB(ID)*DENS(ID)
          ANTC(ID)=(DM(ID)*GRAV-PRD0-PTUR)/BOLK/TEMP(ID)
@@ -3890,7 +3930,17 @@ C
      *                BOLK*TEMP(ID-1)*ANTC(ID-1)-
      *                PRADT(ID)+PRADT(ID-1)-PTUR+PTURM)/
      *                BOLK/TEMP(ID)
+c           where the radiation-pressure difference exceeds g*dm the
+c           integration yields a non-positive (or NaN) particle density;
+c           fall back to the current state, as at ID=1
+            IF(.NOT.(ANTC(ID).GT.0.)) THEN
+               ANTC(ID)=DENS(ID)/WMM(ID)+ELEC(ID)
+               NHECGD=NHECGD+1
+            END IF
          END DO
+         IF(NHECGD.GT.0) WRITE(6,691) NHECGD
+  691    FORMAT(' IHECOR: non-positive N at',I4,' depths;',
+     *          ' kept previous values there')
          DO ID=1,ND
             ELEC(ID)=(UN-XE(ID))*ANTC(ID)
             DENS(ID)=WMM(ID)*(ANTC(ID)-ELEC(ID))
@@ -5888,6 +5938,8 @@ C
       INCLUDE 'INCLUDE/ATOMIC.FOR'
       INCLUDE 'INCLUDE/MODELQ.FOR'
       INCLUDE 'INCLUDE/ITERAT.FOR'
+      COMMON/TRCPAR/POPCHL,TRCLIM,DPSTRC
+      COMMON/TRCFLG/RPOPL(MLVEXP,MDEPTH)
       DIMENSION POPP(MLEVEL),IICAL(MLEVEL)
       if(ioptab.lt.0) return
 C
@@ -5947,6 +5999,24 @@ C
              rpop0(ii,id)=popgrp(ii)/popm
           END IF
        END DO
+      END IF
+C
+C     live trace-population fractions for the POPCHL/TRCLIM options,
+C     indexed by the level's position in the SE block of the state
+C     vector.  Unlike RPOP0 this is refreshed on every call, not only
+C     on LKIT iterations, so a collapsing level is seen collapsing.
+C
+      IF(POPCHL.GT.0..OR.TRCLIM.GT.0.) THEN
+         DO I=1,NLEVEL
+            II=IABS(IICAL(I))
+            IF(II.NE.0) THEN
+               JJ=IINONZ(II)
+               IF(JJ.GT.0) THEN
+                  POPM=DENS(ID)/WMM(ID)/YTOT(ID)*ABUND(IATM(I),ID)
+                  RPOPL(JJ,ID)=POPGRP(II)/POPM
+               END IF
+            END IF
+         END DO
       END IF
 C
       RETURN
@@ -15032,6 +15102,9 @@ C
       INCLUDE 'INCLUDE/ARRAY1.FOR'
       INCLUDE 'INCLUDE/ALIPAR.FOR'
       COMMON/CMATZD/CZZ,CZN,CZE,CZM
+      COMMON/TRCPAR/POPCHL,TRCLIM,DPSTRC
+      COMMON/TRCFLG/RPOPL(MLVEXP,MDEPTH)
+      COMMON/ORLX1/ORELA1,NITORX
       DIMENSION ALF(MTOT,MTOT),BET(MTOT,MDEPTH),DPSI(MTOT)
       EQUIVALENCE (DPSI(1),Y2(1))
 C
@@ -15199,13 +15272,30 @@ C           relative changes; edit here
 C
 C           over-relaxation
 C
-            IF(I.GE.NFREQE+INSE) CHAN=ORELAX*CHAN 
+            IF(I.GE.NFREQE+INSE) THEN
+               ORLX=ORELAX
+               IF(ITER.LE.NITORX) ORLX=ORELA1
+               CHAN=ORLX*CHAN
+            END IF
 C
 C           To avoid instabilities, relative changes of all quantities
 C           are artificially limited not to exceed certain predefined values
 C
             IF(CHAN.LE.UN/DPSILG-UN) CHAN=UN/DPSILG-UN
             IF(CHAN.GE.DPSILG-UN) CHAN=DPSILG-UN
+C
+C           TRCLIM > 0: a level whose current population fraction is
+C           below TRCLIM (from LEVGRP) gets its correction clipped
+C           to a factor DPSTRC per iteration.  A dead trace level cannot
+C           then blow up the Newton step; an opacity-relevant level is
+C           far above any sensible TRCLIM and is never touched.
+C
+            IF(TRCLIM.GT.0..AND.I.GE.NFREQE+INSE) THEN
+               IF(RPOPL(I-NFREQE-INSE+1,ID).LT.TRCLIM) THEN
+                  IF(CHAN.LE.UN/DPSTRC-UN) CHAN=UN/DPSTRC-UN
+                  IF(CHAN.GE.DPSTRC-UN) CHAN=DPSTRC-UN
+               END IF
+            END IF
             IF(INRE.GT.0) THEN
                DPLP=DPSILT-UN
                DPLM=UN/DPSILT-UN
@@ -15262,7 +15352,20 @@ C
       IF(ITER.NE.1 .AND. .NOT.(ABS(CHMX).LE.1.D16)) THEN
          WRITE(6,610) ITER,CHMX
          WRITE(10,610) ITER,CHMX
-         STOP
+c        name the first non-finite unknown for the post-mortem
+         DO ID=1,ND
+            DO I=1,NN
+               IF(PSY0(I,ID).NE.PSY0(I,ID)) THEN
+                  WRITE(6,611) I,ID
+                  WRITE(10,611) I,ID
+                  GO TO 615
+               END IF
+            END DO
+         END DO
+  615    CONTINUE
+  611    FORMAT(' first NaN unknown: I=',I5,'  ID=',I4)
+c        exit non-zero so a driver can tell divergence from completion
+         STOP 1
       ENDIF
       
 C     Reset iron lines cross-sections if changes are still large
@@ -15358,6 +15461,9 @@ C
       COMMON/STOMAT/STOA(MSMX,MSMX,MDEPTH),STOB(MSMX,MSMX,MDEPTH),
      *              STOALF(MSMX,MSMX,MDEPTH)
       COMMON/CMATZD/CZZ,CZN,CZE,CZM
+      COMMON/TRCPAR/POPCHL,TRCLIM,DPSTRC
+      COMMON/TRCFLG/RPOPL(MLVEXP,MDEPTH)
+      COMMON/ORLX1/ORELA1,NITORX
       EQUIVALENCE (DPSI(1),Y2(1))
 C
       N=NN
@@ -15539,13 +15645,30 @@ C
 C
 C           over-relaxation
 C
-            IF(I.GE.NFREQE+INSE) CHAN=ORELAX*CHAN 
+            IF(I.GE.NFREQE+INSE) THEN
+               ORLX=ORELAX
+               IF(ITER.LE.NITORX) ORLX=ORELA1
+               CHAN=ORLX*CHAN
+            END IF
 C
 C           To avoid instabilities, relative changes of all quantities
 C           are artificially limited not to exceed certain predefined values
 C
             IF(CHAN.LE.UN/DPSILG-UN) CHAN=UN/DPSILG-UN
             IF(CHAN.GE.DPSILG-UN) CHAN=DPSILG-UN
+C
+C           TRCLIM > 0: a level whose current population fraction is
+C           below TRCLIM (from LEVGRP) gets its correction clipped
+C           to a factor DPSTRC per iteration.  A dead trace level cannot
+C           then blow up the Newton step; an opacity-relevant level is
+C           far above any sensible TRCLIM and is never touched.
+C
+            IF(TRCLIM.GT.0..AND.I.GE.NFREQE+INSE) THEN
+               IF(RPOPL(I-NFREQE-INSE+1,ID).LT.TRCLIM) THEN
+                  IF(CHAN.LE.UN/DPSTRC-UN) CHAN=UN/DPSTRC-UN
+                  IF(CHAN.GE.DPSTRC-UN) CHAN=DPSTRC-UN
+               END IF
+            END IF
             IF(INRE.GT.0) THEN
                DPLP=DPSILT-UN
                DPLM=UN/DPSILT-UN
@@ -15598,7 +15721,20 @@ C
       IF(ITER.NE.1 .AND. .NOT.(ABS(CHMX).LE.1.D16)) THEN
          WRITE(6,610) ITER,CHMX
          WRITE(10,610) ITER,CHMX
-         STOP
+c        name the first non-finite unknown for the post-mortem
+         DO ID=1,ND
+            DO I=1,NN
+               IF(PSY0(I,ID).NE.PSY0(I,ID)) THEN
+                  WRITE(6,611) I,ID
+                  WRITE(10,611) I,ID
+                  GO TO 615
+               END IF
+            END DO
+         END DO
+  615    CONTINUE
+  611    FORMAT(' first NaN unknown: I=',I5,'  ID=',I4)
+c        exit non-zero so a driver can tell divergence from completion
+         STOP 1
       ENDIF
       
 C     Reset iron lines cross-sections if changes are still large
@@ -17320,6 +17456,15 @@ C
       NRE=NFREQE+INRE
       NPC=NFREQE+INPC
       NSE=NFREQE+INSE-1
+C
+C     GN and GP are locals, not COMMON; set them here as in BHE
+C
+      GP=0.
+      GN=UN
+      IF(INMP.GT.0) THEN
+         GP=UN
+         GN=0.
+      END IF
 c
       if(inhe.le.0) go to 100
       IJ1=1
@@ -17658,6 +17803,15 @@ C
       NPC=NFREQE+INPC
       NZD=NFREQE+INZD
       NSE=NFREQE+INSE-1
+C
+C     GN and GP are locals, not COMMON; set them here as in BHE
+C
+      GP=0.
+      GN=UN
+      IF(INMP.GT.0) THEN
+         GP=UN
+         GN=0.
+      END IF
 c
       if(inhe.le.0) go to 100
       IJ1=1
@@ -23629,11 +23783,17 @@ C
       INCLUDE 'INCLUDE/ATOMIC.FOR'
       INCLUDE 'INCLUDE/MODELQ.FOR'
       INCLUDE 'INCLUDE/ITERAT.FOR'
+      COMMON/TRCPAR/POPCHL,TRCLIM,DPSTRC
+      COMMON/TRCFLG/RPOPL(MLVEXP,MDEPTH)
       DIMENSION CHANG(MTOT,MDEPTH),CHANM(MDEPTH)
 C
 C     maximum relative change of all unknowns in depth ID
 C
       CHMT=0.
+      NTRCX=0
+      CHTRCX=0.
+      IITRCX=0
+      IDTRCX=0
       I1=1
       if(icompt.gt.0.and.icombc.gt.0.and.ijex(1).gt.0) i1=2
       DO 50 ID=ND,1,-1
@@ -23648,6 +23808,27 @@ C
           IF(I.GE.NFREQE+INSE) THEN
              II=INDLGZ(I-NFREQE-INSE+1)
                IF(RPOP0(II,ID).LT.POPZCH) GO TO 10
+C
+C     POPCHL > 0: exclude levels whose CURRENT population fraction is
+C     below POPCHL from the convergence criterion.  RPOPL (LEVGRP) is
+C     refreshed every iteration, unlike RPOP0, which is frozen once
+C     Kantorovich or Ng starts and normalized the same way but stale.
+C     Audit what was excluded; a NaN change is never excluded.
+C
+               IF(POPCHL.GT.0..AND.CHANG(I,ID).EQ.CHANG(I,ID)) THEN
+                  IF(RPOPL(I-NFREQE-INSE+1,ID).LT.POPCHL) THEN
+                     CH1=ABS(CHANG(I,ID))
+                     IF(CH1.GT.CHMAX) THEN
+                        NTRCX=NTRCX+1
+                        IF(CH1.GT.ABS(CHTRCX)) THEN
+                           CHTRCX=CHANG(I,ID)
+                           IITRCX=II
+                           IDTRCX=ID
+                        END IF
+                     END IF
+                     GO TO 10
+                  END IF
+               END IF
             END IF
 C
 C     A NaN must win this maximum and stay won.  Comparisons against a NaN
@@ -23676,6 +23857,8 @@ C        level populations
          DO 12 I=NFREQE+INSE,NFREQE+INSE+NLVEXZ-1
           II=INDLGZ(I-NFREQE-INSE+1)
           IF(RPOP0(II,ID).LT.POPZCH) GO TO 12
+          IF(POPCHL.GT.0..AND.
+     *       RPOPL(I-NFREQE-INSE+1,ID).LT.POPCHL) GO TO 12
             IF(ABS(CHANG(I,ID)).GT.CHMAX) njjp = njjp + 1
             IF(ABS(CHANG(I,ID)).LT.ABS(CHPOP)) GO TO 12
 C           update max. change in level pop.
@@ -23728,6 +23911,15 @@ C
          END IF
          IF(ABS(CHANM(I)).GE.ABS(CHM)) CHM=CHANM(I)
    20 CONTINUE
+C
+C     audit of the POPCHL exclusions, so a model reported as converged
+C     records what was ignored to get there
+C
+      IF(POPCHL.GT.0..AND.NTRCX.GT.0) WRITE(6,809) ITER,NTRCX,
+     *   CHTRCX,IITRCX,IDTRCX
+  809 FORMAT(' trace-pop excluded from conv. criterion: iter',I4,
+     *   ',',I5,' changes above CHMAX; worst',1PD10.2,
+     *   ' (lev',I4,' id',I4,')')
 C
       if(chmt.lt.chmaxt) then
         do itl=iter,niter+1
@@ -25072,7 +25264,7 @@ c
          PF=0.
          PRINT *,' Routine PFCNO does not provide U for this ion '
      *         ,IAT,IZI
-         STOP
+         STOP 1
       END IF
       IF (IZI.GT.IAT) THEN
          PF=1.
@@ -25197,55 +25389,87 @@ C
 C
       SUBROUTINE PFSPEC(IAT,IZI,T,ANE,U,DUT,DUN)
 C     ==========================================
- 
-C     Non-standard evaluation of the partition function
-C     user supplied procedure
 C
-C     Input:
-C      IAT   - atomic number
-C      IZI   - ionic charge (=1 for neutrals, =1 for once ionized, etc)
-C      T     - temperature
-C      ANE   - electron density
-C      XMAX  - principal quantum number of the last bound level
-C
-C     Output:
-C      U     - partition function
-C      DUT   - derivative dU/dT
-C      DUN   - derivative dU/d(ANE)
+C     Partition function summed over the levels in data/pfspec_data.dat
+C     (same file and occupation factors as synspec); ground state
+C     weight of the isoelectronic sequence if there are no data
 C
       INCLUDE 'INCLUDE/IMPLIC.FOR'
+      PARAMETER (MXI=500,MXL=20000,MZ=99,MST=10,UN=1.D0)
+      PARAMETER (EVK=11604.8D0,TLN10=2.302585092994046D0)
+      CHARACTER LINE*256,SYM*10
+      DIMENSION KION(MZ,MST),N0(MXI),NL(MXI)
+      DIMENSION GL(MXL),EL(MXL),CL(MXL)
+      SAVE INIT,KION,N0,NL,GL,EL,CL
+      DIMENSION IGT(28),IGS(92)
+      DATA INIT /0/
+C     ground term weights for Z<31, ground level weights for Z>30
+      DATA IGT /2,1,2,1,6,9,4,9,6,1,2,1,6,9,4,9,6,1,
+     *          10,21,28,25,6,25,28,21,10,1/
+      DATA IGS /2,1,2,1,2,1,4,5,4,1,2,1,2,1,4,5,4,1,
+     *          4,5,4,1,6,9,10,9,6,1,2,1,2,1,4,5,4,1,
+     *          4,5,4,1,6,9,10,9,6,1,2,1,2,1,4,5,4,1,
+     *          6,9,10,9,6,1,8,13,16,17,16,13,8,1,
+     *          4,5,4,1,6,9,10,9,6,1,2,1,2,1,4,5,4,1,
+     *          6,9,10,9,6,1/
 C
-      U=0.
+      IF(INIT.EQ.0) THEN
+         INIT=1
+         KION=0
+         K=0
+         JL=0
+         OPEN(98,FILE='data/pfspec_data.dat',STATUS='OLD',IOSTAT=IOS)
+         IF(IOS.NE.0) THEN
+            WRITE(6,*) 'PFSPEC: no data/pfspec_data.dat, using '//
+     *                 'ground state weights'
+            GO TO 30
+         END IF
+   10    READ(98,'(A)',END=20) LINE
+         IF(LINE.EQ.' '.OR.LINE(1:1).EQ.'#') GO TO 10
+         READ(LINE,*) SYM,IST,N,EIP,ZZ
+         IF(K.GE.MXI.OR.JL+N.GT.MXL) THEN
+            WRITE(6,*) 'PFSPEC: data/pfspec_data.dat too large'
+            STOP 1
+         END IF
+         K=K+1
+         N0(K)=JL
+         NL(K)=N
+         DO I=1,N
+            JL=JL+1
+            READ(98,*) XN,GL(JL),EL(JL),SCR
+            CL(JL)=-99.
+            IF(ZZ.GT.SCR) CL(JL)=14.49D0+4.D0*LOG10((ZZ-SCR)/XN)
+         END DO
+         IZZ=NINT(ZZ)
+         IF(IZZ.LE.MZ.AND.IST.LE.MST) KION(IZZ,IST)=K
+         GO TO 10
+   20    CLOSE(98)
+   30    CONTINUE
+      END IF
+C
+      UG=UN
+      NE=IAT-IZI+1
+      IF(NE.GE.1.AND.NE.LE.92) UG=IGS(NE)
+      IF(NE.GE.1.AND.NE.LE.28.AND.IAT.LE.30) UG=IGT(NE)
+      U=UG
       DUT=0.
       DUN=0.
-      tt=t
-      XNE=ane
-      IF(IAT.EQ.10) THEN
-         IF(IZI.EQ.5) U=9.
-         IF(IZI.EQ.6) U=6.
-         IF(IZI.EQ.7) U=12.
-         IF(IZI.EQ.8) U=8.
-         IF(IZI.EQ.9) U=1.
-         RETURN
-      END IF
-      IF(IAT.EQ.16) THEN
-         IF(IZI.EQ.5) U=1.
-         IF(IZI.EQ.6) U=2.
-         IF(IZI.EQ.7) U=1.
-         IF(IZI.EQ.8) U=6.
-         IF(IZI.EQ.9) U=9.
-         RETURN
-      END IF
-      IF(IAT.EQ.82) THEN
-         IF(IZI.EQ.4) U=1.
-         IF(IZI.EQ.5) U=2.
-         IF(IZI.EQ.6) U=4.
-         IF(IZI.EQ.7) U=3.
-         IF(IZI.EQ.8) U=1.
-         IF(IZI.EQ.9) U=1.
-         RETURN
-      END IF
-
+      IF(IZI.LT.1.OR.IZI.GT.MST) RETURN
+      K=KION(IAT,IZI)
+      IF(K.EQ.0) RETURN
+      U=0.
+      P=0.6667D0*LOG10(ANE)
+      DO JL=N0(K)+1,N0(K)+NL(K)
+         X=EL(JL)*EVK/T
+         W=MAX(0.D0,MIN(UN,CL(JL)-P))
+         IF(X.LT.65.D0.AND.W.GT.0.) THEN
+            GEX=GL(JL)*EXP(-X)
+            U=U+GEX*W
+            DUT=DUT+GEX*W*X/T
+            IF(W.LT.UN) DUN=DUN-GEX*0.6667D0/(ANE*TLN10)
+         END IF
+      END DO
+      IF(U.LE.0.) U=UG
       RETURN
         END
 C
@@ -30753,7 +30977,7 @@ C
    50       CONTINUE
             IF(ITR1.EQ.0) THEN
                WRITE(6,601) ITR,N0,II,JJ
-               STOP
+               STOP 1
   601          FORMAT(' CONFLICT IN ODF INPUT; ITR=',4I5)
             END IF
             ITR=ITR1
@@ -36370,6 +36594,7 @@ C
 C     Integrate hydrostatic equilibrium      
 C
       IF(IHECOR.GE.1) THEN
+         NHECGD=0
          ID=1
          PTUR=HALF*VTURB(ID)*VTURB(ID)*DENS(ID)
        ANTC(ID)=(DM(ID)*GRAV-PRD0-PTUR)/BOLK/TEMP(ID)
@@ -36381,7 +36606,17 @@ C
      *                BOLK*TEMP(ID-1)*ANTC(ID-1)-
      *                PRADT(ID)+PRADT(ID-1)-PTUR+PTURM)/
      *                BOLK/TEMP(ID)
+c           where the radiation-pressure difference exceeds g*dm the
+c           integration yields a non-positive (or NaN) particle density;
+c           fall back to the current state, as at ID=1
+            IF(.NOT.(ANTC(ID).GT.0.)) THEN
+               ANTC(ID)=DENS(ID)/WMM(ID)+ELEC(ID)
+               NHECGD=NHECGD+1
+            END IF
          END DO
+         IF(NHECGD.GT.0) WRITE(6,692) NHECGD
+  692    FORMAT(' IHECOR(LUCY): non-positive N at',I4,' depths;',
+     *          ' kept previous values there')
          DO ID=1,ND
             ELEC(ID)=(UN-XE(ID))*ANTC(ID)
             DENS(ID)=WMM(ID)*(ANTC(ID)-ELEC(ID))
@@ -47604,7 +47839,7 @@ c
          end do
          end if
 c   
-         if(ifradp.gt.0) then
+         if(ifprad.gt.0) then
          DO ID=1,ND
             T=TEMP(ID)
             dtod=temp(id)/tmpold(id)-un
@@ -47660,7 +47895,8 @@ C
       IF(ITER.NE.1 .AND. .NOT.(ABS(CHMX).LE.1.D16)) THEN
          WRITE(6,610) ITER,CHMX
          WRITE(10,610) ITER,CHMX
-         STOP
+c        exit non-zero so a driver can tell divergence from completion
+         STOP 1
       ENDIF
 C
 C     Finally, set up quantity LFIN that indicates whether or not
@@ -47752,7 +47988,7 @@ C
          CALL TDPINI
          DO ID=1,ND
             T=TEMP(ID)
-            if(ifradp.gt.0) then
+            if(ifprad.gt.0) then
             if(id.eq.1) then
                pgs(id)=dm(id)*(grav-pck*grd(id)/dens(id))
              else
@@ -47836,7 +48072,7 @@ c
       END DO
       PRD0=0.
 c
-      if(ifradp.gt.0) then
+      if(ifprad.gt.0) then
       CALL OPAINI(1)
       DO IJ=1,NFREQ
          CALL OPACF1(IJ)
@@ -47960,7 +48196,7 @@ c     locate position in temperature array
      *   'Error: requested temperature is below',temp(1),' K'
          write(*,'(a)') 'Stop'
          write(*,*)
-         stop
+         stop 1
       endif
 
 c     locate position in frequency array
