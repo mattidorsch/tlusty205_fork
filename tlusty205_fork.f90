@@ -12238,20 +12238,22 @@ C
 C
 C      collisional excitations from level I to higher, non-explicit
 C      levels are lumped into the collisional ionization rate
-C      (the so-called modified collision ionization rate)
+C      (the so-called modified collision ionization rate);
+C      only shells bound by less than kT
 C
             N0Q=NQUANT(NLAST(IE))+1
             N1Q=ICUP(IE)
             IF(N1Q.EQ.0) GO TO 40
             IQ=NQUANT(I)
-            REL=G(I)/2./IQ/IQ
+            EZ2=EH*IZ(IE)*IZ(IE)
             DO 20 JQ=N0Q,N1Q
                XJ=JQ
-               U0=(ENION(I)-EH/XJ/XJ)*TK
-               IF(JQ.LE.20) CC1=OSH(IQ,JQ)*REL
-               IF(JQ.GT.20) CC1=OSH(IQ,20)*(20./XJ)**3*REL
+               IF(EZ2/XJ/XJ*TK.GT.UN) GO TO 20
+               U0=(ENION(I)-EZ2/XJ/XJ)*TK
+               IF(U0.LE.0..OR.U0.GT.35.) GO TO 20
+               IF(JQ.LE.20) CC1=OSH(IQ,JQ)
+               IF(JQ.GT.20) CC1=OSH(IQ,20)*(20./XJ)**3
                GG=CSTD
-               if(u0.gt.35.) go to 20
                IF(U0.LE.UN) THEN
                   EXPIU0=-LOG(U0)+EXPIA1+U0*(EXPIA2+
      *            U0*(EXPIA3+U0*(EXPIA4+
@@ -13508,7 +13510,6 @@ C      Mihalas, Heasley, and Auer
 C
    30    IF(N1Q.EQ.0.OR.IT.EQ.0) GO TO 50
          I=NQUANT(II)
-         REL=G(II)/2./I/I
          DO 40 J=N0Q,N1Q
             XJ=J
             U0=(ENION(II)-EH/XJ/XJ)*TK
@@ -13516,7 +13517,7 @@ C
                GAM=0.
                C1=FHE1(J)
              ELSE
-               C1=OSH(I,J)*REL
+               C1=OSH(I,J)
                U1=U0+0.2
                IF(U1.LE.UN) THEN
           EXPIU1=-LOG(U1)+EXPIA1+U1*(EXPIA2+U1*(EXPIA3+U1*(EXPIA4+
